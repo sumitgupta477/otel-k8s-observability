@@ -34,3 +34,41 @@ jobs:
 
       - name: End-to-end smoke test
         run: scripts/smoke_test.sh --timeout 240
+
+  # The same pipeline as plain processes, run in a network namespace that has
+  # only loopback, which proves native mode needs no internet once fetched.
+  native-offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch programs and wheels
+        run: scripts/native_fetch.sh
+
+      - name: Bundle, unpack elsewhere, run offline
+        run: |
+          scripts/native_bundle.sh
+          unzip -q dist/otel-native-bundle.zip -d "$RUNNER_TEMP"
+          cat > "$RUNNER_TEMP/offline.sh" <<'SH'
+          set -euo pipefail
+          ip link set lo up
+          if curl -s -m 5 https://github.com -o /dev/null; then echo "network is not isolated"; exit 1; fi
+          cd "$1/otel-k8s-observability"
+          scripts/native_up.sh
+          python3 scripts/smoke_test.py --native --timeout 120
+          for ds in prometheus loki; do
+            curl -fsS "http://127.0.0.1:3000/api/datasources/uid/$ds/health"; echo
+          done
+          curl -fsS "http://127.0.0.1:3000/api/search?query=RED" | grep -q RED
+          scripts/native_down.sh
+          SH
+          sudo env "PATH=$PATH" unshare -n bash "$RUNNER_TEMP/offline.sh" "$RUNNER_TEMP"
+
+      - name: Logs on failure
+        if: failure()
+        run: sudo tail -n 40 "$RUNNER_TEMP"/otel-k8s-observability/run/logs/*.log

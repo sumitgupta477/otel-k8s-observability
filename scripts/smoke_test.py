@@ -16,6 +16,8 @@ Checks:
               Kubernetes metadata, and carrying a trace_id.
   5. Correlation: the trace_id found in a Loki log line resolves to a trace
               in Jaeger, so log <-> trace links in Grafana work.
+With --native (after scripts/native_up.sh, no Kubernetes), checks 3 and 4 look
+for the host and process metrics and labels that the native agent adds instead.
 Standard library only.
 """
 
@@ -112,11 +114,20 @@ def check_k8s_metrics():
     return bool(pod), detail
 
 
+def check_native_metrics():
+    """The native agent's hostmetrics receiver: whole machine plus each process."""
+    names = get_json(f"{PROM}/api/v1/label/__name__/values")["data"]
+    system = [n for n in names if n.startswith("system_")]
+    process = [n for n in names if n.startswith("process_cpu_")]
+    return bool(system and process), f"{len(system)} system metrics, process metrics {process[:2]}"
+
+
 found_trace_ids = []
+log_selector, log_label_prefix = '{k8s_namespace_name="demo"}', "k8s_"
 
 
 def check_loki_logs():
-    lines = loki_lines('{k8s_namespace_name="demo"} |= "trace_id="')
+    lines = loki_lines(log_selector + ' |= "trace_id="')
     for labels, line in lines:
         m = re.search(r"trace_id=([0-9a-f]{32})", line)
         if m and m.group(1) != "0" * 32:
@@ -124,8 +135,8 @@ def check_loki_logs():
     if not found_trace_ids:
         return False, f"{len(lines)} demo log lines, none with a trace_id yet"
     labels = lines[0][0]
-    has_k8s = any(k.startswith("k8s_") for k in labels)
-    return has_k8s, f"{len(lines)} lines with trace IDs; labels include {sorted(labels)[:6]}"
+    has_metadata = any(k.startswith(log_label_prefix) for k in labels)
+    return has_metadata, f"{len(lines)} lines with trace IDs; labels include {sorted(labels)[:6]}"
 
 
 def check_correlation():
@@ -140,9 +151,13 @@ def check_correlation():
 
 
 def main():
+    global log_selector, log_label_prefix
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--timeout", type=int, default=180, help="seconds to wait for each check")
+    p.add_argument("--native", action="store_true", help="check the native (non-Kubernetes) stack")
     args = p.parse_args()
+    if args.native:
+        log_selector, log_label_prefix = '{deployment_environment_name="native"}', "service_"
 
     # Make sure there is fresh traffic, in addition to the load generator.
     for _ in range(20):
@@ -152,12 +167,13 @@ def main():
             pass
 
     checks = [
-        ("pod logs in Loki with k8s labels and trace_id", check_loki_logs),
+        (f"service logs in Loki with {log_label_prefix}* labels and trace_id", check_loki_logs),
         ("log -> trace correlation", check_correlation),
         ("distributed trace across services", check_distributed_trace),
         ("app business metric", check_prom("sum(orders_created_total)")),
         ("RED metrics from spanmetrics connector", check_prom("sum(traces_span_metrics_calls_total)")),
-        ("Kubernetes and host metrics from node agents", check_k8s_metrics),
+        ("host and process metrics from the agent", check_native_metrics) if args.native
+        else ("Kubernetes and host metrics from node agents", check_k8s_metrics),
     ]
     results = [retry(name, fn, args.timeout) for name, fn in checks]
     print(f"\n{sum(results)}/{len(results)} checks passed")

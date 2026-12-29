@@ -1,0 +1,59 @@
+# The central GATEWAY without Kubernetes. Keep the connector, processors and
+# pipelines in step with helm/otel-gateway-values.yaml; only addresses differ.
+receivers:
+  otlp:
+    protocols:
+      grpc: { endpoint: 127.0.0.1:4327 }
+
+connectors:
+  span_metrics:
+    histogram:
+      explicit:
+        buckets: [10ms, 25ms, 50ms, 100ms, 250ms, 500ms, 1s, 2.5s]
+    dimensions:
+      - name: http.request.method
+      - name: http.response.status_code
+    metrics_flush_interval: 15s
+
+processors:
+  memory_limiter:
+    check_interval: 5s
+    limit_mib: 512
+    spike_limit_mib: 128
+  batch:
+    send_batch_size: 1024
+    timeout: 5s
+  attributes/scrub:
+    actions:
+      - { key: http.request.header.authorization, action: delete }
+      - { key: http.request.header.cookie, action: delete }
+
+exporters:
+  otlp_grpc/jaeger:
+    endpoint: 127.0.0.1:4337
+    tls: { insecure: true }
+  otlp_http/prometheus:
+    endpoint: http://127.0.0.1:9090/api/v1/otlp
+  otlp_http/loki:
+    endpoint: http://127.0.0.1:3100/otlp
+
+extensions:
+  health_check: { endpoint: 127.0.0.1:13134 }
+
+service:
+  extensions: [health_check]
+  telemetry:
+    metrics: { level: none }
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, attributes/scrub, batch]
+      exporters: [otlp_grpc/jaeger, span_metrics]
+    metrics:
+      receivers: [otlp, span_metrics]
+      processors: [memory_limiter, batch]
+      exporters: [otlp_http/prometheus]
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, attributes/scrub, batch]
+      exporters: [otlp_http/loki]

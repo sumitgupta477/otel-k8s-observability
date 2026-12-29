@@ -1,0 +1,70 @@
+# The node AGENT without Kubernetes: one collector on this machine.
+# Same role as helm/otel-agent-values.yaml, with these stand-ins:
+#   pod log files (/var/log/pods)  -> the services' own log files
+#   kubeletstats (pod CPU/memory)  -> hostmetrics "process" scraper
+#   k8sattributes (pod metadata)   -> service name taken from the file name
+receivers:
+  otlp:
+    protocols:
+      grpc: { endpoint: 127.0.0.1:4317 }
+  file_log:
+    include: ["${env:RUN_DIR}/logs/frontend.log", "${env:RUN_DIR}/logs/orders.log"]
+    start_at: beginning
+    include_file_name: true
+    operators:
+      - type: regex_parser
+        parse_from: attributes["log.file.name"]
+        regex: '^(?P<service>[^.]+)\.log$'
+      - type: move
+        from: attributes.service
+        to: resource["service.name"]
+  host_metrics:
+    collection_interval: 10s
+    scrapers:
+      cpu: {}
+      memory: {}
+      load: {}
+      network: {}
+      process:
+        include:
+          match_type: regexp
+          names: ["python.*", "opentelemetry-i.*", "otelcol.*", "jaeger.*", "prometheus.*", "loki.*", "grafana.*"]
+        mute_process_all_errors: true
+
+processors:
+  memory_limiter:
+    check_interval: 5s
+    limit_mib: 256
+    spike_limit_mib: 64
+  resource/environment:
+    attributes:
+      - { key: deployment.environment.name, value: native, action: upsert }
+  batch: {}
+
+exporters:
+  otlp_grpc:
+    endpoint: 127.0.0.1:4327
+    tls: { insecure: true }
+    sending_queue: { enabled: true }
+    retry_on_failure: { enabled: true }
+
+extensions:
+  health_check: { endpoint: 127.0.0.1:13133 }
+
+service:
+  extensions: [health_check]
+  telemetry:
+    metrics: { level: none }
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, resource/environment, batch]
+      exporters: [otlp_grpc]
+    metrics:
+      receivers: [otlp, host_metrics]
+      processors: [memory_limiter, resource/environment, batch]
+      exporters: [otlp_grpc]
+    logs:
+      receivers: [otlp, file_log]
+      processors: [memory_limiter, resource/environment, batch]
+      exporters: [otlp_grpc]

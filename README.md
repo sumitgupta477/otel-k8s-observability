@@ -66,6 +66,23 @@ A load generator sends a request every second, so data is always flowing. In Gra
 
 Tear down with `scripts/down.sh`.
 
+## Run it without Docker or Kubernetes
+
+Native mode runs the same agent -> gateway -> backends pipeline as ordinary Linux processes, with no root access and no internet. It needs Linux x86-64 and Python 3.12.
+
+```bash
+# On a connected machine:
+scripts/native_fetch.sh        # downloads pinned, checksummed programs and wheels into vendor/
+scripts/native_bundle.sh       # optional: packs repo + vendor/ into dist/otel-native-bundle.zip
+
+# On the target machine, offline:
+scripts/native_up.sh                      # starts everything
+python3 scripts/smoke_test.py --native    # end-to-end checks
+scripts/native_down.sh                    # stops everything
+```
+
+What differs from Kubernetes mode: the agent tails the services' log files instead of `/var/log/pods`, and per-process metrics replace kubelet pod metrics. There is no Kubernetes metadata, because there is no Kubernetes. The configs are in [`native/`](native/).
+
 ## The end-to-end test
 
 `scripts/smoke_test.py` passes only if all of these hold:
@@ -87,4 +104,4 @@ Tear down with `scripts/down.sh`.
 
 ## Versions
 
-Pinned for reproducibility: OpenTelemetry Collector Helm chart 0.178.2, Jaeger 2.23.0, Prometheus 3.16.0, Loki 3.7.9, Grafana 13.3.0, OpenTelemetry Python 1.45.2 / 0.66b2.
+Pinned for reproducibility: OpenTelemetry Collector Helm chart 0.178.2, Jaeger 2.23.0, Prometheus 3.16.0, Loki 3.7.9, Grafana 13.3.0, OpenTelemetry Python 1.45.2 / 0.66b2. Native mode uses OpenTelemetry Collector Contrib 0.167.0.
